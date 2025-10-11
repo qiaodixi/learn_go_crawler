@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 )
 
 func main() {
@@ -25,7 +26,8 @@ func main() {
 		urlString := argsWithProg[0]
 		fmt.Printf("starting crawl\n%s", urlString)
 		// fmt.Println(getHTML(urlString))
-		crawlPage(urlString, urlString, make(map[string]int))
+		// crawlPage(urlString, urlString, make(map[string]int))
+		parallelCrawl(urlString)
 	}
 }
 
@@ -102,5 +104,85 @@ func crawlPage(rawBaseURL, rawCurrentURL string, pages map[string]int) {
 		fmt.Printf("[%d/%d]......crawling......base: %v, curr: %v\n",
 			idx, len(pd.OutgoingLinks), stdCurrentUrlStr, outgoingLink)
 		crawlPage(stdCurrentUrlStr, outgoingLink, pages)
+	}
+}
+
+func parallelCrawl(inputUrl string) {
+	cfg := config{
+		pages:              make(map[string]PageData),
+		concurrencyControl: make(chan struct{}, 3),
+		wg:                 &sync.WaitGroup{},
+		mu:                 &sync.Mutex{},
+	}
+
+	cfg.wg.Add(1)
+	go cfg.crawlpage(inputUrl)
+
+	cfg.wg.Wait()
+	close(cfg.concurrencyControl)
+}
+
+func (cfg *config) crawlpage(rawcurrenturl string) {
+	defer cfg.wg.Done()
+
+	stdCurrentUrl, err := url.Parse(rawcurrenturl)
+	if err != nil {
+		fmt.Printf("[drop] malformed currentUrl: %s\n", rawcurrenturl)
+		return
+	}
+
+	stdCurrentUrlStr := stdCurrentUrl.String()
+
+	if !cfg.addPageVisit(stdCurrentUrlStr) {
+		return
+	}
+
+	cfg.concurrencyControl <- struct{}{}
+	defer func() {
+		<-cfg.concurrencyControl
+	}()
+
+	html, err := getHTML(stdCurrentUrlStr)
+
+	if err != nil {
+		fmt.Printf("[drop] cant get html from: %v\n", stdCurrentUrl)
+		return
+	}
+
+	pd := extractPageData(html, stdCurrentUrlStr)
+
+	cfg.mu.Lock()
+	cfg.pages[stdCurrentUrlStr] = pd
+	cfg.mu.Unlock()
+
+	for idx, outgoingLink := range pd.OutgoingLinks {
+		outgoingLinkUrl, err := url.Parse(outgoingLink)
+		if err != nil {
+			fmt.Printf("[drop] malformed outgoing: %s\n", rawcurrenturl)
+			continue
+		}
+
+		if stdCurrentUrl.Hostname() != outgoingLinkUrl.Hostname() {
+			fmt.Printf("[drop] != domain base: %v, curr: %v\n", stdCurrentUrlStr, outgoingLink)
+			continue
+		}
+
+		fmt.Printf("[%d/%d]......crawling......base: %v, curr: %v\n",
+			idx, len(pd.OutgoingLinks), stdCurrentUrlStr, outgoingLink)
+
+		cfg.wg.Add(1)
+		go cfg.crawlpage(outgoingLink)
+	}
+}
+
+func (cfg *config) addPageVisit(normalizedURL string) (isFirst bool) {
+	cfg.mu.Lock()         // 🔒 加锁
+	defer cfg.mu.Unlock() // 🔓
+	_, exists := cfg.pages[normalizedURL]
+	if exists {
+		return false
+	} else {
+		cfg.pages[normalizedURL] = PageData{}
+		return true
 	}
 }
