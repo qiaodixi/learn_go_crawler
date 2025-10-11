@@ -27,9 +27,16 @@ func main() {
 		urlString := argsWithProg[0]
 		workers, _ := strconv.Atoi(argsWithProg[1])
 		maxpages, _ := strconv.Atoi(argsWithProg[2])
+		filename := "report.csv"
 		fmt.Printf("starting crawl\n%s, with workers: %d, maxPages: %d\n", urlString, workers, maxpages)
 
-		parallelCrawl(urlString, workers, maxpages)
+		cfg := parallelCrawl(urlString, workers, maxpages)
+
+		crawledPageUrls := slices.Collect(maps.Keys(cfg.pages))
+		fmt.Printf("finished.... total crawl pages: \n%s\n", strings.Join(crawledPageUrls, "\n"))
+		fmt.Printf("start writing csv.... file: %s \n", filename)
+		writeCSVRport(cfg.pages, filename)
+		fmt.Printf("finished writing...")
 	}
 }
 
@@ -68,7 +75,7 @@ func getHTML(rawURL string) (string, error) {
 	}
 }
 
-func parallelCrawl(inputUrl string, workers, maxpages int) {
+func parallelCrawl(inputUrl string, workers, maxpages int) *config {
 	cfg := config{
 		maxpages:           maxpages,
 		pages:              make(map[string]PageData),
@@ -83,9 +90,7 @@ func parallelCrawl(inputUrl string, workers, maxpages int) {
 	cfg.wg.Wait()
 	close(cfg.concurrencyControl)
 
-	crawledPageUrls := slices.Collect(maps.Keys(cfg.pages))
-
-	fmt.Printf("finished.... total crawl pages: \n%s\n", strings.Join(crawledPageUrls, "\n"))
+	return &cfg
 }
 
 func (cfg *config) crawlpage(rawcurrenturl string) {
