@@ -6,6 +6,7 @@ import (
 )
 
 type config struct {
+	maxpages           int
 	pages              map[string]PageData
 	baseURL            *url.URL
 	mu                 *sync.Mutex

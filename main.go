@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"io"
-	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -14,20 +16,20 @@ import (
 func main() {
 	argsWithProg := os.Args[1:]
 	argLen := len(argsWithProg)
-	slog.Info("Dixi#debug", "args", argsWithProg, "len", argLen)
 
 	if argLen < 1 {
 		fmt.Println("no website provided")
 		os.Exit(1)
-	} else if argLen > 1 {
-		fmt.Println("too many arguments provided")
+	} else if argLen < 2 {
+		fmt.Println("missing maxpages or workers")
 		os.Exit(1)
 	} else {
 		urlString := argsWithProg[0]
-		fmt.Printf("starting crawl\n%s", urlString)
-		// fmt.Println(getHTML(urlString))
-		// crawlPage(urlString, urlString, make(map[string]int))
-		parallelCrawl(urlString)
+		workers, _ := strconv.Atoi(argsWithProg[1])
+		maxpages, _ := strconv.Atoi(argsWithProg[2])
+		fmt.Printf("starting crawl\n%s, with workers: %d, maxPages: %d\n", urlString, workers, maxpages)
+
+		parallelCrawl(urlString, workers, maxpages)
 	}
 }
 
@@ -66,51 +68,11 @@ func getHTML(rawURL string) (string, error) {
 	}
 }
 
-func crawlPage(rawBaseURL, rawCurrentURL string, pages map[string]int) {
-	stdCurrentUrl, err := url.Parse(rawCurrentURL)
-	if err != nil {
-		fmt.Printf("[drop] malformed currentUrl: %s\n", rawCurrentURL)
-		return
-	}
-	stdBaseUrl, err := url.Parse(rawBaseURL)
-	if err != nil {
-		fmt.Printf("[drop] malformed baseUrl: %s\n", rawBaseURL)
-		return
-	}
-
-	if stdCurrentUrl.Hostname() != stdBaseUrl.Hostname() {
-		fmt.Printf("[drop] != domain base: %v, curr: %v\n", stdBaseUrl, stdCurrentUrl)
-		return
-	}
-
-	stdCurrentUrlStr := stdCurrentUrl.String()
-
-	if pages[stdCurrentUrlStr] > 0 {
-		pages[stdCurrentUrlStr] = pages[stdCurrentUrlStr] + 1
-		return
-	} else {
-		pages[stdCurrentUrlStr] = 1
-	}
-
-	html, err := getHTML(stdCurrentUrlStr)
-
-	if err != nil {
-		fmt.Printf("[drop] cant get html from: %v\n", stdCurrentUrl)
-	}
-
-	pd := extractPageData(html, stdCurrentUrlStr)
-
-	for idx, outgoingLink := range pd.OutgoingLinks {
-		fmt.Printf("[%d/%d]......crawling......base: %v, curr: %v\n",
-			idx, len(pd.OutgoingLinks), stdCurrentUrlStr, outgoingLink)
-		crawlPage(stdCurrentUrlStr, outgoingLink, pages)
-	}
-}
-
-func parallelCrawl(inputUrl string) {
+func parallelCrawl(inputUrl string, workers, maxpages int) {
 	cfg := config{
+		maxpages:           maxpages,
 		pages:              make(map[string]PageData),
-		concurrencyControl: make(chan struct{}, 3),
+		concurrencyControl: make(chan struct{}, workers),
 		wg:                 &sync.WaitGroup{},
 		mu:                 &sync.Mutex{},
 	}
@@ -120,6 +82,10 @@ func parallelCrawl(inputUrl string) {
 
 	cfg.wg.Wait()
 	close(cfg.concurrencyControl)
+
+	crawledPageUrls := slices.Collect(maps.Keys(cfg.pages))
+
+	fmt.Printf("finished.... total crawl pages: \n%s\n", strings.Join(crawledPageUrls, "\n"))
 }
 
 func (cfg *config) crawlpage(rawcurrenturl string) {
@@ -134,6 +100,7 @@ func (cfg *config) crawlpage(rawcurrenturl string) {
 	stdCurrentUrlStr := stdCurrentUrl.String()
 
 	if !cfg.addPageVisit(stdCurrentUrlStr) {
+		fmt.Printf("[drop] drop: %v, exceeds max or already visited.....\n", stdCurrentUrl)
 		return
 	}
 
@@ -158,12 +125,12 @@ func (cfg *config) crawlpage(rawcurrenturl string) {
 	for idx, outgoingLink := range pd.OutgoingLinks {
 		outgoingLinkUrl, err := url.Parse(outgoingLink)
 		if err != nil {
-			fmt.Printf("[drop] malformed outgoing: %s\n", rawcurrenturl)
+			// fmt.Printf("[drop] malformed outgoing: %s\n", rawcurrenturl)
 			continue
 		}
 
 		if stdCurrentUrl.Hostname() != outgoingLinkUrl.Hostname() {
-			fmt.Printf("[drop] != domain base: %v, curr: %v\n", stdCurrentUrlStr, outgoingLink)
+			// fmt.Printf("[drop] != domain base: %v, curr: %v\n", stdCurrentUrlStr, outgoingLink)
 			continue
 		}
 
@@ -178,11 +145,15 @@ func (cfg *config) crawlpage(rawcurrenturl string) {
 func (cfg *config) addPageVisit(normalizedURL string) (isFirst bool) {
 	cfg.mu.Lock()         // 🔒 加锁
 	defer cfg.mu.Unlock() // 🔓
+
 	_, exists := cfg.pages[normalizedURL]
-	if exists {
-		return false
-	} else {
-		cfg.pages[normalizedURL] = PageData{}
-		return true
+
+	if !exists {
+		if len(cfg.pages) < cfg.maxpages {
+			// fmt.Printf("current visited pages: %v, reach max pages config: %d\n", cfg.pages, cfg.maxpages)
+			cfg.pages[normalizedURL] = PageData{}
+			return true
+		}
 	}
+	return false
 }
